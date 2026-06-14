@@ -1,0 +1,89 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id        String   @id @default(cuid())
+  clerkId   String   @unique
+  email     String   @unique
+  timezone  String   @default("UTC")
+  createdAt DateTime @default(now())
+  goals     Goal[]
+}
+
+model Goal {
+  id          String     @id @default(cuid())
+  userId      String
+  user        User       @relation(fields: [userId], references: [id])
+  title       String
+  description String?
+  targetDate  DateTime?
+  status      GoalStatus @default(ACTIVE)
+  createdAt   DateTime   @default(now())
+  schedules   Schedule[]
+  checkIns    CheckIn[]
+  patterns    Pattern[]
+}
+
+model Schedule {
+  id            String  @id @default(cuid())
+  goalId        String
+  goal          Goal    @relation(fields: [goalId], references: [id])
+  frequency     String  // "weekly", "daily"
+  dayOfWeek     Int?    // 0=Sun, 1=Mon ... 6=Sat
+  checkInHour   Int     // 0-23
+  checkInMinute Int     @default(0)
+  active        Boolean @default(true)
+}
+
+model CheckIn {
+  id          String        @id @default(cuid())
+  goalId      String
+  goal        Goal          @relation(fields: [goalId], references: [id])
+  scheduledAt DateTime
+  sentAt      DateTime?
+  respondedAt DateTime?
+  analyzedAt  DateTime?
+  status      CheckInStatus @default(SCHEDULED)
+  response    Response?
+}
+
+model Response {
+  id         String   @id @default(cuid())
+  checkInId  String   @unique
+  checkIn    CheckIn  @relation(fields: [checkInId], references: [id])
+  rawText    String
+  // { blockers: [], followUpQuestion: "", commitmentScore: 1-5 }
+  aiAnalysis Json?
+  createdAt  DateTime @default(now())
+}
+
+model Pattern {
+  id          String   @id @default(cuid())
+  goalId      String
+  goal        Goal     @relation(fields: [goalId], references: [id])
+  patternType String   // "excuse", "blocker_type", "time_pattern"
+  description String
+  frequency   Int      @default(1)
+  firstSeen   DateTime @default(now())
+  lastSeen    DateTime @default(now())
+}
+
+enum GoalStatus {
+  ACTIVE
+  PAUSED
+  COMPLETED
+  ABANDONED
+}
+
+enum CheckInStatus {
+  SCHEDULED
+  SENT
+  RESPONDED
+  ANALYZED
+}

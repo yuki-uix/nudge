@@ -1,0 +1,168 @@
+import { z } from "zod";
+import { inngest } from "./client";
+import { prisma } from "@/lib/db";
+import { anthropic } from "@/lib/ai";
+
+const analysisSchema = z.object({
+  blockers: z.array(z.string()),
+  blockerTypes: z.array(z.string()),
+  followUpQuestion: z.string(),
+  commitmentScore: z.number().min(1).max(5),
+  patternDetected: z.boolean(),
+  patternDescription: z.string().optional(),
+});
+
+export const analyzeResponse = inngest.createFunction(
+  { id: "analyze-response" },
+  { event: "nudge/checkin.responded" },
+  async ({ event, step }) => {
+    const { checkInId } = event.data as { checkInId: string };
+
+    const context = await step.run("fetch-context", async () => {
+      return prisma.checkIn.findUniqueOrThrow({
+        where: { id: checkInId },
+        include: {
+          response: true,
+          goal: {
+            include: {
+              checkIns: {
+                where: { status: "ANALYZED" },
+                orderBy: { scheduledAt: "desc" },
+                take: 5,
+                include: { response: true },
+              },
+              patterns: true,
+            },
+          },
+        },
+      });
+    });
+
+    const analysis = await step.run("call-claude", async () => {
+      const message = await anthropic.messages.create({
+        model: "claude-sonnet-4-6",
+        max_tokens: 1024,
+        tools: [
+          {
+            name: "analyze_checkin_response",
+            description: "Analyze a user's check-in response and extract structured insights",
+            input_schema: {
+              type: "object" as const,
+              properties: {
+                blockers: {
+                  type: "array",
+                  items: { type: "string" },
+                  description: "Specific blockers mentioned by the user",
+                },
+                blockerTypes: {
+                  type: "array",
+                  items: { type: "string" },
+                  description: "Categories: time, environment, motivation, skill, external",
+                },
+                followUpQuestion: {
+                  type: "string",
+                  description: "A direct, probing follow-up question for the next check-in",
+                },
+                commitmentScore: {
+                  type: "number",
+                  description: "1-5: how committed the response sounds (1=vague/avoidant, 5=specific/committed)",
+                },
+                patternDetected: {
+                  type: "boolean",
+                  description: "Whether this response shows a recurring pattern",
+                },
+                patternDescription: {
+                  type: "string",
+                  description: "Description of the pattern if detected",
+                },
+              },
+              required: ["blockers", "blockerTypes", "followUpQuestion", "commitmentScore", "patternDetected"],
+            },
+          },
+        ],
+        tool_choice: { type: "tool", name: "analyze_checkin_response" },
+        messages: [
+          {
+            role: "user",
+            content: buildPrompt(context),
+          },
+        ],
+      });
+
+      const toolUse = message.content.find((b) => b.type === "tool_use");
+      if (!toolUse || toolUse.type !== "tool_use") throw new Error("No tool use in response");
+
+      return analysisSchema.parse(toolUse.input);
+    });
+
+    await step.run("save-analysis", async () => {
+      await prisma.response.update({
+        where: { checkInId },
+        data: { aiAnalysis: analysis },
+      });
+
+      if (analysis.patternDetected && analysis.patternDescription) {
+        const existingPattern = context.goal.patterns.find(
+          (p) => p.description.toLowerCase().includes(analysis.blockerTypes[0]?.toLowerCase() ?? "")
+        );
+
+        if (existingPattern) {
+          await prisma.pattern.update({
+            where: { id: existingPattern.id },
+            data: { frequency: { increment: 1 }, lastSeen: new Date() },
+          });
+        } else {
+          await prisma.pattern.create({
+            data: {
+              goalId: context.goal.id,
+              patternType: analysis.blockerTypes[0] ?? "unknown",
+              description: analysis.patternDescription,
+            },
+          });
+        }
+      }
+
+      await prisma.checkIn.update({
+        where: { id: checkInId },
+        data: { status: "ANALYZED", analyzedAt: new Date() },
+      });
+    });
+
+    return { analysis };
+  }
+);
+
+function buildPrompt(context: {
+  response: { rawText: string } | null;
+  goal: {
+    title: string;
+    description: string | null;
+    checkIns: Array<{ response: { rawText: string; aiAnalysis: unknown } | null }>;
+    patterns: Array<{ description: string; frequency: number }>;
+  };
+}) {
+  const history = context.goal.checkIns
+    .filter((c) => c.response)
+    .map((c) => `- ${c.response!.rawText}`)
+    .join("\n");
+
+  const patterns = context.goal.patterns
+    .map((p) => `- ${p.description} (seen ${p.frequency}x)`)
+    .join("\n");
+
+  return `
+Goal: ${context.goal.title}
+${context.goal.description ? `Description: ${context.goal.description}` : ""}
+
+User's latest check-in response:
+"${context.response?.rawText ?? ""}"
+
+Previous check-in responses:
+${history || "None yet"}
+
+Known patterns:
+${patterns || "None detected yet"}
+
+Analyze this response. Be direct and probing — your job is accountability, not cheerleading.
+`.trim();
+}
