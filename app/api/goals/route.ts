@@ -48,7 +48,8 @@ export async function POST(req: Request) {
     include: { schedules: true },
   });
 
-  await inngest.send({ name: "nudge/goal.created", data: { goalId: goal.id } });
+  // Fire-and-forget: if Inngest isn't running (e.g. dev without keys), goal creation still succeeds
+  inngest.send({ name: "nudge/goal.created", data: { goalId: goal.id } }).catch(() => {});
 
   return NextResponse.json({ goal }, { status: 201 });
 }
