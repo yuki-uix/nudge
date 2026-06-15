@@ -13,8 +13,7 @@ const analysisSchema = z.object({
 });
 
 export const analyzeResponse = inngest.createFunction(
-  { id: "analyze-response" },
-  { event: "nudge/checkin.responded" },
+  { id: "analyze-response", triggers: [{ event: "nudge/checkin.responded" }] },
   async ({ event, step }) => {
     const { checkInId } = event.data as { checkInId: string };
 
