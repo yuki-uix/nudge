@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { inngest } from "./client";
 import { prisma } from "@/lib/db";
-import { anthropic } from "@/lib/ai";
+import { deepseek } from "@/lib/ai";
 
 const analysisSchema = z.object({
   blockers: z.array(z.string()),
@@ -37,61 +37,58 @@ export const analyzeResponse = inngest.createFunction(
       });
     });
 
-    const analysis = await step.run("call-claude", async () => {
-      const message = await anthropic.messages.create({
-        model: "claude-sonnet-4-6",
-        max_tokens: 1024,
+    const analysis = await step.run("call-deepseek", async () => {
+      const completion = await deepseek.chat.completions.create({
+        model: "deepseek-chat",
         tools: [
           {
-            name: "analyze_checkin_response",
-            description: "Analyze a user's check-in response and extract structured insights",
-            input_schema: {
-              type: "object" as const,
-              properties: {
-                blockers: {
-                  type: "array",
-                  items: { type: "string" },
-                  description: "Specific blockers mentioned by the user",
+            type: "function",
+            function: {
+              name: "analyze_checkin_response",
+              description: "Analyze a user's check-in response and extract structured insights",
+              parameters: {
+                type: "object",
+                properties: {
+                  blockers: {
+                    type: "array",
+                    items: { type: "string" },
+                    description: "Specific blockers mentioned by the user",
+                  },
+                  blockerTypes: {
+                    type: "array",
+                    items: { type: "string" },
+                    description: "Categories: time, environment, motivation, skill, external",
+                  },
+                  followUpQuestion: {
+                    type: "string",
+                    description: "A direct, probing follow-up question for the next check-in",
+                  },
+                  commitmentScore: {
+                    type: "number",
+                    description: "1-5: how committed the response sounds (1=vague/avoidant, 5=specific/committed)",
+                  },
+                  patternDetected: {
+                    type: "boolean",
+                    description: "Whether this response shows a recurring pattern",
+                  },
+                  patternDescription: {
+                    type: "string",
+                    description: "Description of the pattern if detected",
+                  },
                 },
-                blockerTypes: {
-                  type: "array",
-                  items: { type: "string" },
-                  description: "Categories: time, environment, motivation, skill, external",
-                },
-                followUpQuestion: {
-                  type: "string",
-                  description: "A direct, probing follow-up question for the next check-in",
-                },
-                commitmentScore: {
-                  type: "number",
-                  description: "1-5: how committed the response sounds (1=vague/avoidant, 5=specific/committed)",
-                },
-                patternDetected: {
-                  type: "boolean",
-                  description: "Whether this response shows a recurring pattern",
-                },
-                patternDescription: {
-                  type: "string",
-                  description: "Description of the pattern if detected",
-                },
+                required: ["blockers", "blockerTypes", "followUpQuestion", "commitmentScore", "patternDetected"],
               },
-              required: ["blockers", "blockerTypes", "followUpQuestion", "commitmentScore", "patternDetected"],
             },
           },
         ],
-        tool_choice: { type: "tool", name: "analyze_checkin_response" },
-        messages: [
-          {
-            role: "user",
-            content: buildPrompt(context),
-          },
-        ],
+        tool_choice: { type: "function", function: { name: "analyze_checkin_response" } },
+        messages: [{ role: "user", content: buildPrompt(context) }],
       });
 
-      const toolUse = message.content.find((b) => b.type === "tool_use");
-      if (!toolUse || toolUse.type !== "tool_use") throw new Error("No tool use in response");
+      const toolCall = completion.choices[0]?.message.tool_calls?.[0];
+      if (!toolCall) throw new Error("No tool call in response");
 
-      return analysisSchema.parse(toolUse.input);
+      return analysisSchema.parse(JSON.parse(toolCall.function.arguments));
     });
 
     await step.run("save-analysis", async () => {
