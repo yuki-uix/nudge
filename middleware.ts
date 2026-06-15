@@ -5,6 +5,7 @@ const isPublicRoute = createRouteMatcher([
   "/sign-in(.*)",
   "/sign-up(.*)",
   "/api/webhooks(.*)",
+  "/api/inngest",     // Inngest dev server 需要未授权访问
   "/checkins/(.*)",   // 邮件链接落地页，不要求登录
 ]);
 
