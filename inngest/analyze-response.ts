@@ -86,7 +86,7 @@ export const analyzeResponse = inngest.createFunction(
       });
 
       const toolCall = completion.choices[0]?.message.tool_calls?.[0];
-      if (!toolCall) throw new Error("No tool call in response");
+      if (!toolCall || toolCall.type !== "function") throw new Error("No tool call in response");
 
       return analysisSchema.parse(JSON.parse(toolCall.function.arguments));
     });
