@@ -2,6 +2,8 @@ import { z } from "zod";
 import { inngest } from "./client";
 import { prisma } from "@/lib/db";
 import { deepseek } from "@/lib/ai";
+import { resend } from "@/lib/email";
+import { InsightEmail } from "@/emails/insight";
 
 const analysisSchema = z.object({
   blockers: z.array(z.string()),
@@ -24,6 +26,7 @@ export const analyzeResponse = inngest.createFunction(
           response: true,
           goal: {
             include: {
+              user: true,
               checkIns: {
                 where: { status: "ANALYZED" },
                 orderBy: { scheduledAt: "desc" },
@@ -82,13 +85,26 @@ export const analyzeResponse = inngest.createFunction(
           },
         ],
         tool_choice: { type: "function", function: { name: "analyze_checkin_response" } },
-        messages: [{ role: "user", content: buildPrompt(context) }],
+        messages: [
+          {
+            role: "system",
+            content:
+              "You must respond ONLY by calling the provided function. Never include any text outside the function call. In all string values, do NOT use quotation marks — rephrase to avoid them.",
+          },
+          { role: "user", content: buildPrompt(context) },
+        ],
       });
 
       const toolCall = completion.choices[0]?.message.tool_calls?.[0];
       if (!toolCall || toolCall.type !== "function") throw new Error("No tool call in response");
 
-      return analysisSchema.parse(JSON.parse(toolCall.function.arguments));
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(toolCall.function.arguments);
+      } catch {
+        throw new Error(`DeepSeek returned invalid JSON: ${toolCall.function.arguments.slice(0, 200)}`);
+      }
+      return analysisSchema.parse(parsed);
     });
 
     await step.run("save-analysis", async () => {
@@ -124,6 +140,20 @@ export const analyzeResponse = inngest.createFunction(
       });
     });
 
+    await step.run("send-insight-email", async () => {
+      await resend.emails.send({
+        from: "Nudge <onboarding@resend.dev>",
+        to: context.goal.user.email,
+        subject: `你的 AI 洞察 — ${context.goal.title}`,
+        react: InsightEmail({
+          goalTitle: context.goal.title,
+          commitmentScore: analysis.commitmentScore,
+          blockers: analysis.blockers,
+          followUpQuestion: analysis.followUpQuestion,
+        }),
+      });
+    });
+
     return { analysis };
   }
 );
@@ -133,6 +163,7 @@ function buildPrompt(context: {
   goal: {
     title: string;
     description: string | null;
+    user: { email: string };
     checkIns: Array<{ response: { rawText: string; aiAnalysis: unknown } | null }>;
     patterns: Array<{ description: string; frequency: number }>;
   };
